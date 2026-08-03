@@ -1,0 +1,29 @@
+# 编译产物
+*.o
+*.d
+qwen3
+test_ops
+test_layer
+test_forward
+test_tokenizer
+
+# 参考数值（体积大且可复现：make ref 重新生成）
+ref/*.bin
+
+# 模型权重（几 GB，从 HuggingFace 下载）
+models/
+*.safetensors
+
+# 编辑器 / 系统
+.DS_Store
+.vscode/
+.idea/
+*.swp
+compile_commands.json
+.cache/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
