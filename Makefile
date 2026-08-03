@@ -1,16 +1,16 @@
-# 从零实现 Qwen3-0.6B 推理
+# learn-llm —— 纯 C 实现的 Qwen3-0.6B 推理
 #
-# make            编译主程序和测试
-# make run        跑主程序
-# make test       跑算子对拍测试（需先 make ref）
-# make ref        用 PyTorch 生成参考数值
-# make clean
+#   make                    编译 ./qwen3
+#   make ref                用 PyTorch 导出对拍所需的参考数值
+#   make test               编译并运行四组对拍测试（需先 make ref）
+#   make clean              清掉全部生成物
+#   make BACKEND=gcd|naive  换 matmul 后端
 
 CC      := cc
 CFLAGS  := -std=c11 -O2 -g -Wall -Wextra -Wshadow -Wconversion -Wno-sign-conversion
 LDFLAGS := -lm
 
-# matmul 后端: accelerate（Apple BLAS）| gcd（多线程）| naive（朴素循环）
+# matmul 后端: accelerate（Apple BLAS）| gcd（GCD 多线程）| naive（可移植的朴素循环）
 BACKEND ?= accelerate
 ifeq ($(BACKEND),accelerate)
   CFLAGS  += -DUSE_ACCELERATE -DACCELERATE_NEW_LAPACK
@@ -23,49 +23,34 @@ MODEL   ?= ../models/Qwen3-0.6B
 PYTHON  ?= python
 
 # 除 main.c 外的所有源文件，主程序和测试共用
-LIB_SRC := src/json.c src/config.c src/safetensors.c src/weights.c src/ops.c \
-           src/model.c src/tokenizer.c src/sample.c src/chat.c src/server.c
+LIB_SRC := $(filter-out src/main.c,$(wildcard src/*.c))
 LIB_OBJ := $(LIB_SRC:.c=.o)
+TESTS   := test_ops test_layer test_forward test_tokenizer
 
-.PHONY: all run test ref clean
+.PHONY: all test ref clean
 
-all: qwen3 test_ops test_layer test_tokenizer test_forward
+all: qwen3
 
 qwen3: $(LIB_OBJ) src/main.o
 	$(CC) $^ -o $@ $(LDFLAGS)
 
-test_ops: $(LIB_OBJ) tests/test_ops.o
-	$(CC) $^ -o $@ $(LDFLAGS)
-
-test_layer: $(LIB_OBJ) tests/test_layer.o
-	$(CC) $^ -o $@ $(LDFLAGS)
-
-test_tokenizer: $(LIB_OBJ) tests/test_tokenizer.o
-	$(CC) $^ -o $@ $(LDFLAGS)
-
-test_forward: $(LIB_OBJ) tests/test_forward.o
+$(TESTS): %: $(LIB_OBJ) tests/%.o
 	$(CC) $^ -o $@ $(LDFLAGS)
 
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
-run: qwen3
-	./qwen3 $(MODEL)
-
 ref:
-	$(PYTHON) tests/dump_ref.py ops
-	$(PYTHON) tests/dump_ref.py layer
-	$(PYTHON) tests/dump_ref.py tok
-	$(PYTHON) tests/dump_ref.py forward
+	@for c in ops layer tok forward; do $(PYTHON) tests/dump_ref.py $$c || exit 1; done
 
-test: all
-	./test_ops $(MODEL)
+test: $(TESTS)
+	@./test_ops       $(MODEL)
 	@echo
-	./test_layer $(MODEL)
+	@./test_layer     $(MODEL)
 	@echo
-	./test_forward $(MODEL)
+	@./test_forward   $(MODEL)
 	@echo
-	./test_tokenizer $(MODEL) ref/tok_cases.txt
+	@./test_tokenizer $(MODEL) ref/tok_cases.txt
 
 clean:
-	rm -f $(LIB_OBJ) src/main.o tests/*.o qwen3 test_ops test_layer test_tokenizer test_forward test_tokenizer
+	rm -rf $(LIB_OBJ) src/main.o tests/*.o qwen3 $(TESTS) ref __pycache__ tests/__pycache__

@@ -7,8 +7,8 @@ test_layer
 test_forward
 test_tokenizer
 
-# 参考数值（体积大且可复现：make ref 重新生成）
-ref/*.bin
+# 参考数值（可复现：make ref 重新生成）
+ref/
 
 # 模型权重（几 GB，从 HuggingFace 下载）
 models/

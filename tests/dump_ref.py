@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
-"""从 PyTorch 导出参考数值，用于和 C 实现对拍。
+"""从 PyTorch 导出参考数值，供 C 实现对拍。
 
-PyTorch 是我们唯一的"标准答案"。每一步都必须和它对上，
-否则一个转置写反能查一整天。
+PyTorch 是唯一的"标准答案"。一个转置写反、一处配对搞错，
+模型都不会报错，只会输出通顺但错乱的文本 —— 只能靠逐层比数值抓出来。
 
-用法:
-    python tests/dump_ref.py sample          # 打印抽样权重值（对应步骤 B-3）
-    python tests/dump_ref.py verify          # 全量验证 C 的 bf16→fp32 转换
-    python tests/dump_ref.py ops             # 导出算子参考数值到 ref/（步骤 C）
+用法（通常由 `make ref` 调用）:
+    python tests/dump_ref.py ops       # 五个算子
+    python tests/dump_ref.py layer     # 单层前向
+    python tests/dump_ref.py tok       # 分词用例
+    python tests/dump_ref.py forward   # 完整前向
+
+模型目录取自环境变量 QWEN3_MODEL，默认 ../../models/Qwen3-0.6B。
 """
 import os
 import sys
 
 import numpy as np
 import torch
-from safetensors import safe_open
 
 # 模型目录：优先读环境变量 QWEN3_MODEL，否则用相对路径
 MODEL = os.environ.get(
@@ -22,51 +24,6 @@ MODEL = os.environ.get(
     os.path.join(os.path.dirname(__file__), "..", "..", "models", "Qwen3-0.6B"))
 ST = f"{MODEL}/model.safetensors"
 REF = os.path.join(os.path.dirname(__file__), "..", "ref")
-
-
-def cmd_sample():
-    """打印和 C 端 weights_print_sample 完全对应的数值。"""
-    items = [
-        ("model.embed_tokens.weight[0][:n]",              "model.embed_tokens.weight", True),
-        ("model.layers.0.input_layernorm.weight[:n]",     "model.layers.0.input_layernorm.weight", False),
-        ("model.layers.0.self_attn.q_proj.weight[0][:n]", "model.layers.0.self_attn.q_proj.weight", True),
-        ("model.layers.0.self_attn.q_norm.weight[:n]",    "model.layers.0.self_attn.q_norm.weight", False),
-        ("model.layers.0.mlp.gate_proj.weight[0][:n]",    "model.layers.0.mlp.gate_proj.weight", True),
-        ("model.layers.27.mlp.down_proj.weight[0][:n]",   "model.layers.27.mlp.down_proj.weight", True),
-        ("model.norm.weight[:n]",                         "model.norm.weight", False),
-    ]
-    with safe_open(ST, framework="pt") as f:
-        for label, name, is_2d in items:
-            t = f.get_tensor(name).float()
-            row = t[0] if is_2d else t
-            vals = " ".join(f"{v:+.6f}" for v in row[:6].tolist())
-            print(f"  {label:<44} {vals}")
-
-
-def cmd_verify():
-    """全量验证：把整个文件的每一个 bf16 转成 fp32，确认与 PyTorch 逐位相同。
-
-    bf16→fp32 是【补零】，不是数值换算，所以必须【完全相等】，
-    不存在"误差范围"。有一个不等就是实现有 bug。
-    """
-    import numpy as np
-
-    total = 0
-    bad = 0
-    with safe_open(ST, framework="pt") as f:
-        for name in f.keys():
-            t = f.get_tensor(name)
-            ref = t.float().numpy()                       # PyTorch 的转换结果
-            raw = t.view(torch.uint16).numpy()            # 原始 bf16 位模式
-            mine = (raw.astype(np.uint32) << 16).view(np.float32)   # 我们的算法
-            n = ref.size
-            diff = int((ref != mine).sum())
-            total += n
-            bad += diff
-            if diff:
-                print(f"  ✗ {name}: {diff}/{n} 个不一致")
-    print(f"  全量验证 {total:,} 个数，不一致 {bad} 个")
-    print("  ✓ bf16→fp32 左移 16 位的算法与 PyTorch 完全等价" if bad == 0 else "  ✗ 算法有误")
 
 
 def save(name, arr):
@@ -314,6 +271,8 @@ def cmd_forward():
 
 
 if __name__ == "__main__":
-    cmd = sys.argv[1] if len(sys.argv) > 1 else "sample"
-    {"sample": cmd_sample, "verify": cmd_verify, "ops": cmd_ops,
-     "layer": cmd_layer, "tok": cmd_tok, "forward": cmd_forward}[cmd]()
+    cmds = {"ops": cmd_ops, "layer": cmd_layer,
+            "tok": cmd_tok, "forward": cmd_forward}
+    if len(sys.argv) < 2 or sys.argv[1] not in cmds:
+        sys.exit(f"用法: {sys.argv[0]} {{{'|'.join(cmds)}}}")
+    cmds[sys.argv[1]]()
